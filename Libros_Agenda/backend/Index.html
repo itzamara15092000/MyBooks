@@ -1,0 +1,607 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Agenda Literaria Personal (Local)</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@100..900&display=swap');
+        body {
+            font-family: 'Inter', sans-serif;
+        }
+    </style>
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        'primary-dark': '#1e293b', // Slate-800
+                        'secondary-dark': '#334155', // Slate-700
+                        'accent-gold': '#f59e0b', // Amber-500
+                        'text-light': '#f8fafc', // Slate-50
+                    }
+                }
+            }
+        }
+    </script>
+</head>
+<body class="bg-primary-dark text-text-light min-h-screen">
+    <script>
+        // --- Variables Globales ---
+        let books = [];
+        let currentFilter = 'Leyendo'; // Filtro inicial: Leyendo
+        const LOCAL_STORAGE_KEY = 'literaryAgendaBooks';
+
+        // --- Almacenamiento Local (Simulación de "SQL") ---
+
+        /** Carga los libros desde LocalStorage. */
+        function loadBooks() {
+            try {
+                const storedBooks = localStorage.getItem(LOCAL_STORAGE_KEY);
+                books = storedBooks ? JSON.parse(storedBooks) : [];
+                // Ordenar: Leyendo primero, luego Pendiente, luego Terminado/Abandonado
+                books.sort((a, b) => {
+                    const statusOrder = ['Leyendo', 'Pendiente', 'Terminado', 'Abandonado'];
+                    return statusOrder.indexOf(a.status) - statusOrder.indexOf(b.status);
+                });
+            } catch (error) {
+                console.error("Error loading books from LocalStorage:", error);
+                books = [];
+            }
+        }
+
+        /** Guarda los libros en LocalStorage. */
+        function saveBooks() {
+            try {
+                localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(books));
+            } catch (error) {
+                console.error("Error saving books to LocalStorage:", error);
+                showCustomMessage('Error al guardar los datos localmente.');
+            }
+        }
+
+        // --- Helpers y UI ---
+        
+        /** Genera un ID simple (simulando una clave primaria de DB). */
+        function generateId() {
+            return Date.now().toString(36) + Math.random().toString(36).substring(2);
+        }
+
+        /** Muestra un mensaje temporal en un modal personalizado. */
+        function showCustomMessage(message) {
+            const messageBox = document.getElementById('custom-message-box');
+            messageBox.textContent = message;
+            messageBox.classList.remove('hidden');
+            setTimeout(() => {
+                messageBox.classList.add('hidden');
+            }, 3000);
+        }
+
+        /** Formatea un número como porcentaje. */
+        function formatPercent(value) {
+            return (value * 100).toFixed(1) + '%';
+        }
+
+        /** Calcula el ritmo de lectura diario sugerido. */
+        function calculatePace(book) {
+            if (book.status !== 'Leyendo' || !book.startDate || !book.totalPages || book.currentPage >= book.totalPages) {
+                return null;
+            }
+            
+            const start = new Date(book.startDate);
+            const today = new Date();
+            const timeDiff = today.getTime() - start.getTime();
+            const daysActive = Math.ceil(timeDiff / (1000 * 3600 * 24)); // Días desde que empezó
+            
+            const pagesRemaining = book.totalPages - book.currentPage;
+            
+            let dailyPace = 0;
+            if (daysActive > 0) {
+                // Ritmo actual
+                const pagesRead = book.currentPage;
+                const currentPace = pagesRead / daysActive;
+                
+                // Ritmo para terminar en 15 días adicionales (si es viable)
+                const daysToTarget = 15;
+                const paceToFinish = pagesRemaining / daysToTarget;
+
+                // Sugerir el ritmo más rápido (mínimo 10 páginas)
+                dailyPace = Math.max(currentPace, paceToFinish, 10);
+            } else {
+                // Si acaba de empezar, sugerir un ritmo base razonable (ej. 25 páginas/día)
+                dailyPace = 25; 
+            }
+
+            return {
+                daysActive: daysActive,
+                pagesRemaining: pagesRemaining,
+                suggestedDaily: Math.ceil(dailyPace),
+                projectedCompletion: (pagesRemaining / dailyPace).toFixed(1)
+            };
+        }
+
+        /** Abre el modal para añadir/editar un libro. */
+        function openBookModal(bookId = null) {
+            document.getElementById('book-form').reset();
+            const book = books.find(b => b.id === bookId);
+            document.getElementById('book-id').value = book ? book.id : '';
+            document.getElementById('modal-title').textContent = book ? 'Editar Libro' : 'Añadir Nuevo Libro';
+            
+            if (book) {
+                document.getElementById('title').value = book.title || '';
+                document.getElementById('author').value = book.author || '';
+                document.getElementById('totalPages').value = book.totalPages || '';
+                document.getElementById('format').value = book.format || 'Físico';
+                document.getElementById('status').value = book.status || 'Pendiente';
+                
+                // Ocultar/mostrar campos de progreso si se edita
+                const status = document.getElementById('status').value;
+                const progressFields = document.getElementById('progress-fields');
+                if (status === 'Leyendo' || status === 'Terminado') {
+                    progressFields.classList.remove('hidden');
+                    document.getElementById('currentPage').value = book.currentPage || 0;
+                    document.getElementById('startDate').value = book.startDate || new Date().toISOString().substring(0, 10);
+                } else {
+                    progressFields.classList.add('hidden');
+                }
+            } else {
+                // Por defecto, ocultar campos de progreso al añadir nuevo libro
+                document.getElementById('progress-fields').classList.add('hidden');
+            }
+            
+            document.getElementById('book-modal').classList.remove('hidden');
+        }
+
+        /** Cierra el modal de añadir/editar libro. */
+        function closeBookModal() {
+            document.getElementById('book-modal').classList.add('hidden');
+        }
+
+        /** Abre el modal para registrar el progreso de un libro activo. */
+        function openProgressModal(bookId) {
+            const book = books.find(b => b.id === bookId);
+            if (!book || book.status !== 'Leyendo') {
+                showCustomMessage('Solo se puede registrar progreso en libros "Leyendo".');
+                return;
+            }
+
+            document.getElementById('progress-book-id').value = book.id;
+            document.getElementById('progress-book-title').textContent = book.title;
+            document.getElementById('current-page-info').textContent = `Página actual: ${book.currentPage} / ${book.totalPages}`;
+            document.getElementById('pagesRead').value = '';
+            document.getElementById('progress-modal').classList.remove('hidden');
+        }
+
+        /** Cierra el modal de progreso. */
+        function closeProgressModal() {
+            document.getElementById('progress-modal').classList.add('hidden');
+        }
+
+        /** Renderiza la tarjeta de un libro. */
+        function renderBookCard(book) {
+            const progress = book.totalPages ? (book.currentPage / book.totalPages) : 0;
+            const percentage = formatPercent(progress);
+            const pace = book.status === 'Leyendo' ? calculatePace(book) : null;
+
+            let statusColor = 'bg-gray-500';
+            let actionButton = '';
+            let progressInfo = '';
+            
+            if (book.status === 'Pendiente') {
+                statusColor = 'bg-yellow-600';
+                actionButton = `<button onclick="openBookModal('${book.id}')" class="text-xs text-text-light hover:text-accent-gold transition-colors">Empezar</button>`;
+            } else if (book.status === 'Leyendo') {
+                statusColor = 'bg-blue-600';
+                actionButton = `<button onclick="openProgressModal('${book.id}')" class="px-3 py-1 bg-accent-gold text-primary-dark text-sm font-semibold rounded-full hover:bg-yellow-600 transition-colors">Registrar Avance</button>`;
+                
+                progressInfo = `
+                    <div class="mt-4 text-sm text-gray-300">
+                        <p>Página actual: <span class="font-bold">${book.currentPage}</span></p>
+                        ${pace ? `
+                        <p class="mt-1">Ritmo Sugerido: <span class="font-bold">${pace.suggestedDaily} pág./día</span></p>
+                        <p>Días para terminar (Est.): <span class="font-bold">${pace.projectedCompletion}</span></p>
+                        ` : ''}
+                    </div>
+                `;
+            } else if (book.status === 'Terminado') {
+                statusColor = 'bg-green-600';
+                actionButton = `<span class="text-sm text-green-400">¡Libro Terminado!</span>`;
+            } else if (book.status === 'Abandonado') {
+                statusColor = 'bg-red-600';
+                actionButton = `<span class="text-sm text-red-400">Lectura Abandonada</span>`;
+            }
+
+            return `
+                <div class="bg-secondary-dark p-6 rounded-xl shadow-lg flex flex-col justify-between transform hover:scale-[1.02] transition-transform duration-300">
+                    <div>
+                        <div class="flex justify-between items-start mb-4">
+                            <h3 class="text-xl font-bold text-text-light leading-tight">${book.title}</h3>
+                            <div class="${statusColor} text-xs font-semibold px-3 py-1 rounded-full text-text-light shadow-md">${book.status}</div>
+                        </div>
+                        <p class="text-sm text-gray-400 italic mb-2">Por ${book.author}</p>
+                        <p class="text-sm text-gray-400 mb-4">${book.totalPages} páginas • Formato: ${book.format}</p>
+
+                        ${book.status === 'Leyendo' || book.status === 'Terminado' ? `
+                            <div class="mb-4">
+                                <div class="text-sm font-medium text-gray-300 mb-1">Progreso (${percentage})</div>
+                                <div class="w-full bg-gray-600 rounded-full h-2.5">
+                                    <div class="h-2.5 rounded-full ${book.status === 'Leyendo' ? 'bg-accent-gold' : 'bg-green-500'}" style="width: ${percentage}"></div>
+                                </div>
+                            </div>
+                        ` : ''}
+                        
+                        ${progressInfo}
+                    </div>
+
+                    <div class="mt-6 pt-4 border-t border-gray-600 flex justify-between items-center">
+                        <div>
+                            <button onclick="openBookModal('${book.id}')" class="text-sm text-gray-400 hover:text-text-light transition-colors mr-4">Editar</button>
+                            <button onclick="deleteBook('${book.id}')" class="text-sm text-red-400 hover:text-red-300 transition-colors">Eliminar</button>
+                        </div>
+                        ${actionButton}
+                    </div>
+                </div>
+            `;
+        }
+
+        /** Renderiza la lista completa de libros basada en el filtro. */
+        function renderBooks() {
+            const listContainer = document.getElementById('book-list');
+            const filteredBooks = books.filter(book => {
+                if (currentFilter === 'Todos') return true;
+                return book.status === currentFilter;
+            });
+
+            if (filteredBooks.length === 0) {
+                listContainer.innerHTML = `
+                    <div class="col-span-1 md:col-span-2 lg:col-span-3 text-center py-10">
+                        <p class="text-gray-400 text-lg">No hay libros en el estado: <span class="font-bold text-text-light">${currentFilter}</span>.</p>
+                        <p class="text-gray-500">¡Añade un nuevo libro para empezar a organizar tu lectura!</p>
+                    </div>
+                `;
+            } else {
+                listContainer.innerHTML = filteredBooks.map(renderBookCard).join('');
+            }
+
+            // Actualizar el estado de los botones de filtro
+            document.querySelectorAll('#filter-tabs button').forEach(button => {
+                if (button.getAttribute('data-filter') === currentFilter) {
+                    button.classList.add('bg-accent-gold', 'text-primary-dark');
+                    button.classList.remove('text-gray-400', 'hover:bg-secondary-dark');
+                } else {
+                    button.classList.remove('bg-accent-gold', 'text-primary-dark');
+                    button.classList.add('text-gray-400', 'hover:bg-secondary-dark');
+                }
+            });
+
+            renderStats();
+            showCustomMessage('Datos de agenda actualizados localmente.');
+        }
+
+        /** Renderiza las estadísticas de lectura. */
+        function renderStats() {
+            const totalBooks = books.length;
+            const completedBooks = books.filter(b => b.status === 'Terminado').length;
+            const activePages = books
+                .filter(b => b.status === 'Leyendo')
+                .reduce((sum, b) => sum + (b.currentPage || 0), 0);
+            
+            const totalPagesRead = books
+                .filter(b => b.status === 'Terminado')
+                .reduce((sum, b) => sum + (b.totalPages || 0), 0) + activePages;
+
+            const readingNow = books.filter(b => b.status === 'Leyendo').length;
+            const tbrCount = books.filter(b => b.status === 'Pendiente').length;
+
+            document.getElementById('stat-total-books').textContent = totalBooks;
+            document.getElementById('stat-completed').textContent = completedBooks;
+            document.getElementById('stat-pages-read').textContent = totalPagesRead;
+            document.getElementById('stat-reading-now').textContent = readingNow;
+            document.getElementById('stat-tbr').textContent = tbrCount;
+        }
+
+        // --- Lógica CRUD (LocalStorage) ---
+
+        /** Guarda o actualiza un libro. */
+        function saveBook(event) {
+            event.preventDefault();
+
+            const form = event.target;
+            const existingBookId = form['book-id'].value;
+            const bookId = existingBookId || generateId(); // Generar nuevo ID si no existe
+            const title = form['title'].value;
+            const author = form['author'].value;
+            const totalPages = parseInt(form['totalPages'].value);
+            const format = form['format'].value;
+            let status = form['status'].value;
+            
+            let currentPage = parseInt(form['currentPage'].value) || 0;
+            let startDate = form['startDate'].value || null;
+            
+            const existingBook = books.find(b => b.id === existingBookId);
+            const progressLog = existingBook ? existingBook.progressLog : [];
+
+            // Lógica de transición de estado
+            if (status === 'Leyendo' && currentPage === 0) {
+                // Si pasa a 'Leyendo' pero la página es 0, inicia en página 1
+                currentPage = 1;
+            }
+
+            if (status === 'Terminado') {
+                currentPage = totalPages;
+            } else if (status === 'Pendiente' || status === 'Abandonado') {
+                // Si ya no se está leyendo, se resetea el progreso/fecha
+                currentPage = 0;
+                startDate = null; 
+            }
+            
+            const bookData = {
+                id: bookId, // Asegurar que el ID esté en el objeto
+                title,
+                author,
+                totalPages,
+                format,
+                status,
+                currentPage,
+                startDate,
+                progressLog // Mantener el log existente
+            };
+
+            if (existingBookId) {
+                // Actualizar
+                const index = books.findIndex(b => b.id === existingBookId);
+                if (index !== -1) {
+                    books[index] = bookData;
+                    showCustomMessage('Libro actualizado con éxito!');
+                }
+            } else {
+                // Añadir
+                books.push(bookData);
+                showCustomMessage('Libro añadido con éxito!');
+            }
+
+            saveBooks();
+            renderBooks();
+            closeBookModal();
+        }
+
+        /** Registra el avance de lectura para un libro activo. */
+        function logProgress(event) {
+            event.preventDefault();
+
+            const form = event.target;
+            const bookId = form['progress-book-id'].value;
+            const pagesRead = parseInt(form['pagesRead'].value);
+            
+            const book = books.find(b => b.id === bookId);
+            if (!book || isNaN(pagesRead) || pagesRead <= 0) {
+                return showCustomMessage('Entrada inválida o libro no encontrado.');
+            }
+            
+            let newCurrentPage = (book.currentPage || 0) + pagesRead;
+            let newStatus = book.status;
+
+            if (newCurrentPage >= book.totalPages) {
+                newCurrentPage = book.totalPages;
+                newStatus = 'Terminado';
+                showCustomMessage(`¡Felicidades! Has terminado "${book.title}"`);
+            } else {
+                showCustomMessage(`Progreso registrado: ${pagesRead} páginas.`);
+            }
+
+            const newLogEntry = {
+                date: new Date().toISOString().substring(0, 10),
+                pagesRead: pagesRead
+            };
+
+            book.currentPage = newCurrentPage;
+            book.status = newStatus;
+            book.progressLog = [...(book.progressLog || []), newLogEntry];
+
+            saveBooks();
+            renderBooks();
+            closeProgressModal();
+        }
+
+        /** Elimina un libro. */
+        function deleteBook(bookId) {
+            if (!confirm(`¿Estás seguro de que quieres eliminar este libro?`)) return;
+
+            const initialLength = books.length;
+            books = books.filter(book => book.id !== bookId);
+            
+            if (books.length < initialLength) {
+                saveBooks();
+                renderBooks();
+                showCustomMessage('Libro eliminado con éxito.');
+            } else {
+                 showCustomMessage('Error al eliminar el libro: no se encontró.');
+            }
+        }
+
+        /** Manejador del cambio de estado en el modal de añadir/editar. */
+        window.handleStatusChange = function(selectElement) {
+            const status = selectElement.value;
+            const progressFields = document.getElementById('progress-fields');
+            if (status === 'Leyendo' || status === 'Terminado') {
+                progressFields.classList.remove('hidden');
+                // Asegurar que la fecha de inicio esté por defecto si no hay valor
+                if (!document.getElementById('startDate').value) {
+                    document.getElementById('startDate').value = new Date().toISOString().substring(0, 10);
+                }
+            } else {
+                progressFields.classList.add('hidden');
+            }
+        }
+
+        /** Cambia el filtro de la lista de libros. */
+        window.setFilter = function(filter) {
+            currentFilter = filter;
+            renderBooks();
+        }
+
+        window.openBookModal = openBookModal;
+        window.deleteBook = deleteBook;
+        window.openProgressModal = openProgressModal;
+
+        // --- Inicialización ---
+        window.onload = function() {
+            // Cargar los datos guardados
+            loadBooks();
+
+            // Configurar el "Usuario ID"
+            document.getElementById('user-id').textContent = 'Base de Datos: LocalStorage (Simulación SQL)';
+
+            // Asignar listeners a los botones de cerrar modal
+            document.getElementById('book-modal').querySelector('.close-modal').onclick = closeBookModal;
+            document.getElementById('progress-modal').querySelector('.close-modal').onclick = closeProgressModal;
+            
+            // Asignar listeners a los formularios
+            document.getElementById('book-form').onsubmit = saveBook;
+            document.getElementById('progress-form').onsubmit = logProgress;
+
+            // Renderizar la vista inicial
+            renderBooks();
+        };
+
+    </script>
+
+    <div id="custom-message-box" class="hidden fixed bottom-5 left-1/2 transform -translate-x-1/2 bg-accent-gold text-primary-dark px-6 py-3 rounded-lg shadow-2xl z-50 text-sm font-semibold transition-all duration-300">
+        Mensaje de la aplicación.
+    </div>
+
+    <div class="max-w-7xl mx-auto px-4 py-8">
+        <header class="mb-10">
+            <h1 class="text-4xl font-extrabold text-accent-gold tracking-tight">Agenda Literaria 📖</h1>
+            <p class="text-gray-400 mt-1 mb-6" id="user-id">Base de Datos: LocalStorage (Simulación SQL)</p>
+
+            <div class="grid grid-cols-2 md:grid-cols-5 gap-4">
+                <div class="bg-secondary-dark p-4 rounded-lg shadow-md border-t-4 border-yellow-600">
+                    <p class="text-sm text-gray-400">Total Libros</p>
+                    <p id="stat-total-books" class="text-2xl font-bold text-text-light mt-1">0</p>
+                </div>
+                <div class="bg-secondary-dark p-4 rounded-lg shadow-md border-t-4 border-green-600">
+                    <p class="text-sm text-gray-400">Completados</p>
+                    <p id="stat-completed" class="text-2xl font-bold text-text-light mt-1">0</p>
+                </div>
+                <div class="bg-secondary-dark p-4 rounded-lg shadow-md border-t-4 border-blue-600">
+                    <p class="text-sm text-gray-400">Leyendo Ahora</p>
+                    <p id="stat-reading-now" class="text-2xl font-bold text-text-light mt-1">0</p>
+                </div>
+                 <div class="bg-secondary-dark p-4 rounded-lg shadow-md border-t-4 border-gray-500">
+                    <p class="text-sm text-gray-400">Páginas Leídas</p>
+                    <p id="stat-pages-read" class="text-2xl font-bold text-text-light mt-1">0</p>
+                </div>
+                <div class="bg-secondary-dark p-4 rounded-lg shadow-md border-t-4 border-red-600">
+                    <p class="text-sm text-gray-400">Pendientes (TBR)</p>
+                    <p id="stat-tbr" class="text-2xl font-bold text-text-light mt-1">0</p>
+                </div>
+            </div>
+        </header>
+
+        <div class="flex flex-col md:flex-row justify-between items-center mb-8">
+            <button onclick="openBookModal()" class="bg-accent-gold text-primary-dark font-semibold py-2 px-6 rounded-full shadow-lg hover:bg-yellow-600 transition-colors w-full md:w-auto mb-4 md:mb-0">
+                + Añadir Nuevo Libro
+            </button>
+
+            <div id="filter-tabs" class="flex space-x-2 bg-secondary-dark p-1 rounded-full shadow-inner">
+                <button data-filter="Leyendo" onclick="setFilter('Leyendo')" class="px-3 py-1 text-sm font-medium rounded-full transition-colors bg-accent-gold text-primary-dark">Leyendo</button>
+                <button data-filter="Pendiente" onclick="setFilter('Pendiente')" class="px-3 py-1 text-sm font-medium rounded-full text-gray-400 hover:bg-secondary-dark">Pendiente</button>
+                <button data-filter="Terminado" onclick="setFilter('Terminado')" class="px-3 py-1 text-sm font-medium rounded-full text-gray-400 hover:bg-secondary-dark">Terminado</button>
+                <button data-filter="Todos" onclick="setFilter('Todos')" class="px-3 py-1 text-sm font-medium rounded-full text-gray-400 hover:bg-secondary-dark">Todos</button>
+            </div>
+        </div>
+        
+        <div id="book-list" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+            </div>
+    </div>
+
+    <div id="book-modal" class="fixed inset-0 bg-black bg-opacity-75 hidden flex items-center justify-center z-40 p-4">
+        <div class="bg-secondary-dark p-8 rounded-xl w-full max-w-lg shadow-2xl transform scale-100 transition-transform duration-300">
+            <h2 id="modal-title" class="text-2xl font-bold mb-6 text-text-light">Añadir Nuevo Libro</h2>
+            <form id="book-form">
+                <input type="hidden" id="book-id" name="book-id">
+                
+                <div class="space-y-4">
+                    <div>
+                        <label for="title" class="block text-sm font-medium text-gray-400 mb-1">Título</label>
+                        <input type="text" id="title" name="title" required class="w-full px-4 py-2 bg-primary-dark border border-gray-600 rounded-lg text-text-light focus:ring-accent-gold focus:border-accent-gold">
+                    </div>
+                    <div>
+                        <label for="author" class="block text-sm font-medium text-gray-400 mb-1">Autor</label>
+                        <input type="text" id="author" name="author" required class="w-full px-4 py-2 bg-primary-dark border border-gray-600 rounded-lg text-text-light focus:ring-accent-gold focus:border-accent-gold">
+                    </div>
+                    <div class="grid grid-cols-2 gap-4">
+                        <div>
+                            <label for="totalPages" class="block text-sm font-medium text-gray-400 mb-1">Total Páginas</label>
+                            <input type="number" id="totalPages" name="totalPages" required min="1" class="w-full px-4 py-2 bg-primary-dark border border-gray-600 rounded-lg text-text-light focus:ring-accent-gold focus:border-accent-gold">
+                        </div>
+                        <div>
+                            <label for="format" class="block text-sm font-medium text-gray-400 mb-1">Formato</label>
+                            <select id="format" name="format" class="w-full px-4 py-2 bg-primary-dark border border-gray-600 rounded-lg text-text-light focus:ring-accent-gold focus:border-accent-gold">
+                                <option value="Físico">Físico</option>
+                                <option value="eBook">eBook</option>
+                                <option value="Audiolibro">Audiolibro</option>
+                            </select>
+                        </div>
+                    </div>
+                    <div>
+                        <label for="status" class="block text-sm font-medium text-gray-400 mb-1">Estado de Lectura</label>
+                        <select id="status" name="status" onchange="handleStatusChange(this)" class="w-full px-4 py-2 bg-primary-dark border border-gray-600 rounded-lg text-text-light focus:ring-accent-gold focus:border-accent-gold">
+                            <option value="Pendiente">Pendiente de Leer</option>
+                            <option value="Leyendo">Leyendo Actualmente</option>
+                            <option value="Terminado">Terminado/Leído</option>
+                            <option value="Abandonado">Abandonado</option>
+                        </select>
+                    </div>
+
+                    <div id="progress-fields" class="hidden border border-dashed border-gray-600 p-4 rounded-lg space-y-4">
+                        <p class="text-sm font-semibold text-accent-gold">Detalles de Progreso</p>
+                        <div class="grid grid-cols-2 gap-4">
+                            <div>
+                                <label for="currentPage" class="block text-sm font-medium text-gray-400 mb-1">Página Actual</label>
+                                <input type="number" id="currentPage" name="currentPage" min="0" value="0" class="w-full px-4 py-2 bg-primary-dark border border-gray-600 rounded-lg text-text-light focus:ring-accent-gold focus:border-accent-gold">
+                            </div>
+                            <div>
+                                <label for="startDate" class="block text-sm font-medium text-gray-400 mb-1">Fecha de Inicio</label>
+                                <input type="date" id="startDate" name="startDate" class="w-full px-4 py-2 bg-primary-dark border border-gray-600 rounded-lg text-text-light focus:ring-accent-gold focus:border-accent-gold">
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="mt-6 flex justify-end space-x-3">
+                    <button type="button" class="close-modal px-4 py-2 text-sm font-medium text-gray-400 rounded-lg hover:bg-primary-dark transition-colors">Cancelar</button>
+                    <button type="submit" class="px-6 py-2 bg-accent-gold text-primary-dark text-sm font-bold rounded-lg hover:bg-yellow-600 transition-colors">Guardar Libro</button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <div id="progress-modal" class="fixed inset-0 bg-black bg-opacity-75 hidden flex items-center justify-center z-40 p-4">
+        <div class="bg-secondary-dark p-8 rounded-xl w-full max-w-sm shadow-2xl transform scale-100 transition-transform duration-300">
+            <h2 class="text-2xl font-bold mb-2 text-text-light">Registrar Avance</h2>
+            <p id="progress-book-title" class="text-gray-400 mb-4 italic"></p>
+            <p id="current-page-info" class="text-sm text-gray-500 mb-6"></p>
+
+            <form id="progress-form">
+                <input type="hidden" id="progress-book-id" name="progress-book-id">
+                
+                <div class="space-y-4">
+                    <div>
+                        <label for="pagesRead" class="block text-sm font-medium text-gray-400 mb-1">Páginas leídas hoy</label>
+                        <input type="number" id="pagesRead" name="pagesRead" required min="1" class="w-full px-4 py-2 bg-primary-dark border border-gray-600 rounded-lg text-text-light focus:ring-accent-gold focus:border-accent-gold">
+                    </div>
+                </div>
+
+                <div class="mt-6 flex justify-end space-x-3">
+                    <button type="button" class="close-modal px-4 py-2 text-sm font-medium text-gray-400 rounded-lg hover:bg-primary-dark transition-colors">Cancelar</button>
+                    <button type="submit" class="px-6 py-2 bg-blue-600 text-text-light text-sm font-bold rounded-lg hover:bg-blue-700 transition-colors">Registrar</button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+</body>
+</html>
